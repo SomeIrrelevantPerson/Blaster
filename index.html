@@ -1,0 +1,1216 @@
+import pygame
+import sys
+import math
+import random
+
+pygame.init()
+
+# -------------------
+# FULLSCREEN SETUP
+# -------------------
+info = pygame.display.Info()
+WIDTH  = info.current_w
+HEIGHT = info.current_h
+
+# Scale factor relative to original 1000x1000 design
+SCALE = min(WIDTH, HEIGHT) / 1000.0
+
+def S(val):
+    """Scale a size/distance value."""
+    return max(1, int(val * SCALE))
+
+def SP(x, y):
+    """Scale a position from original 1000x1000 space to current screen."""
+    return (int(x * WIDTH / 1000), int(y * HEIGHT / 1000))
+
+FPS = 60
+
+WHITE      = (255, 255, 255)
+RED        = (200,  50,  50)
+DARK_RED   = (120,  20,  20)
+GREEN      = ( 50, 200,  50)
+DARK_GREEN = ( 20,  80,  20)
+BLUE       = ( 50,  50, 200)
+BLACK      = ( 15,  15,  25)
+YELLOW     = (220, 220,  50)
+ORANGE     = (255, 140,   0)
+PURPLE     = (160,  50, 220)
+CYAN       = ( 50, 210, 220)
+GRAY       = (100, 100, 110)
+LIGHT_GRAY = (180, 180, 190)
+
+BOSS_PALETTES = [
+    {"body": (180, 20,  20),  "inner": (220, 80,  0),   "outline": DARK_GREEN,    "glow": (180, 0,   0),   "bar": (220, 60,  60),  "label": "BOSS"},
+    {"body": (20,  20,  180), "inner": (0,   120, 220),  "outline": (0, 200, 255),  "glow": (0,   0,   180), "bar": (60,  100, 220), "label": "BOSS II"},
+    {"body": (120, 0,   180), "inner": (200, 80,  255),  "outline": (220, 120, 255),"glow": (120, 0, 180),   "bar": (180, 80, 255),  "label": "BOSS III"},
+    {"body": (180, 120, 0),   "inner": (255, 200, 0),    "outline": (255, 220, 80), "glow": (180, 140, 0),   "bar": (255, 200, 0),   "label": "BOSS IV"},
+    {"body": (0,   140, 80),  "inner": (0,   220, 120),  "outline": (80, 255, 180), "glow": (0,   160, 80),  "bar": (0,   200, 120), "label": "BOSS V"},
+    {"body": (180, 0,   80),  "inner": (255, 60,  140),  "outline": (255, 120, 200),"glow": (200, 0, 80),    "bar": (255, 80, 160),  "label": "BOSS VI"},
+]
+
+screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN | pygame.HWSURFACE | pygame.DOUBLEBUF)
+pygame.display.set_caption("Mini Souls")
+clock = pygame.time.Clock()
+
+font       = pygame.font.SysFont("consolas", S(20))
+font_large = pygame.font.SysFont("consolas", S(42))
+font_med   = pygame.font.SysFont("consolas", S(26))
+font_small = pygame.font.SysFont("consolas", S(15))
+
+# -------------------
+# GAME STATES
+# -------------------
+STATE_CLASS_SELECT = "class_select"
+STATE_PLAYING      = "playing"
+STATE_UPGRADE      = "upgrade"
+STATE_DEAD         = "dead"
+
+CLASS_MELEE  = "melee"
+CLASS_MAGIC  = "magic"
+CLASS_RANGER = "ranger"
+
+WEAPON_SWORD          = "sword"
+WEAPON_BIG_SWORD      = "big_sword"
+WEAPON_FAST_SWORD     = "fast_sword"
+WEAPON_WAND           = "wand"
+WEAPON_EXPLOSION_WAND = "explosion_wand"
+WEAPON_LASER_WAND     = "laser_wand"
+WEAPON_BOW            = "bow"
+WEAPON_POWER_BOW      = "power_bow"
+WEAPON_MULTI_BOW      = "multi_bow"
+
+
+# -------------------
+# PROJECTILE
+# -------------------
+class Projectile:
+    def __init__(self, x, y, angle, ptype, fire_radius=0):
+        self.x = x
+        self.y = y
+        self.angle = angle
+        self.ptype = ptype
+        self.alive = True
+        self.fire_radius = fire_radius
+
+        if ptype == "arrow":
+            self.speed = S(9)
+            self.radius = S(5)
+            self.color = YELLOW
+            self.damage = 35
+        elif ptype == "power_arrow":
+            self.speed = S(7)
+            self.radius = S(7)
+            self.color = ORANGE
+            self.damage = 100
+        elif ptype == "magic_orb":
+            self.speed = S(5)
+            self.radius = S(9)
+            self.color = PURPLE
+            self.damage = 0
+
+        self.vx = math.cos(angle) * self.speed
+        self.vy = math.sin(angle) * self.speed
+
+    def update(self):
+        self.x += self.vx
+        self.y += self.vy
+        if not (0 < self.x < WIDTH and 0 < self.y < HEIGHT):
+            self.alive = False
+
+    def draw(self):
+        if self.alive:
+            pygame.draw.circle(screen, self.color, (int(self.x), int(self.y)), self.radius)
+            surf = pygame.Surface((self.radius*4, self.radius*4), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (*self.color, 60), (self.radius*2, self.radius*2), self.radius*2)
+            screen.blit(surf, (int(self.x)-self.radius*2, int(self.y)-self.radius*2))
+
+
+# -------------------
+# EXPLOSION
+# -------------------
+class Explosion:
+    def __init__(self, x, y, radius, damage):
+        self.x = x
+        self.y = y
+        self.max_radius = radius
+        self.damage = damage
+        self.timer = 30
+        self.duration = 30
+        self.alive = True
+        self.hit_ids = set()
+
+    def update(self):
+        self.timer -= 1
+        if self.timer <= 0:
+            self.alive = False
+
+    @property
+    def current_radius(self):
+        t = 1 - (self.timer / self.duration)
+        return int(self.max_radius * (1 - (1-t)**2))
+
+    def draw(self):
+        if not self.alive:
+            return
+        alpha = int(220 * (self.timer / self.duration))
+        r = self.current_radius
+        surf = pygame.Surface((r*2+4, r*2+4), pygame.SRCALPHA)
+        pygame.draw.circle(surf, (*ORANGE, alpha), (r+2, r+2), r)
+        pygame.draw.circle(surf, (*YELLOW, alpha//2), (r+2, r+2), max(1, r//2))
+        screen.blit(surf, (int(self.x)-r-2, int(self.y)-r-2))
+
+
+# -------------------
+# LASER BEAM
+# -------------------
+class LaserBeam:
+    def __init__(self, sx, sy, angle, width):
+        self.sx = sx
+        self.sy = sy
+        self.angle = angle
+        self.width = width
+        self.timer = 4
+        self.alive = True
+        length = max(WIDTH, HEIGHT) * 2
+        self.ex = sx + math.cos(angle) * length
+        self.ey = sy + math.sin(angle) * length
+
+    def update(self):
+        self.timer -= 1
+        if self.timer <= 0:
+            self.alive = False
+
+    def hits_enemy(self, enemy):
+        dx = self.ex - self.sx
+        dy = self.ey - self.sy
+        ln = math.hypot(dx, dy)
+        if ln == 0:
+            return False
+        nx, ny = dx/ln, dy/ln
+        ex = enemy.x - self.sx
+        ey = enemy.y - self.sy
+        t = ex*nx + ey*ny
+        if t < 0:
+            return False
+        cx = self.sx + t*nx
+        cy = self.sy + t*ny
+        return math.hypot(enemy.x-cx, enemy.y-cy) < self.width/2 + enemy.radius
+
+    def draw(self):
+        if not self.alive:
+            return
+        pygame.draw.line(screen, CYAN,
+                         (int(self.sx), int(self.sy)), (int(self.ex), int(self.ey)), self.width)
+        pygame.draw.line(screen, WHITE,
+                         (int(self.sx), int(self.sy)), (int(self.ex), int(self.ey)),
+                         max(1, self.width//3))
+
+
+# -------------------
+# FIRE AREA
+# -------------------
+class FireArea:
+    def __init__(self, x, y, radius, duration=180):
+        self.x = x
+        self.y = y
+        self.radius = radius
+        self.timer = duration
+        self.duration = duration
+        self.alive = True
+        self.particles = []
+
+    def update(self):
+        self.timer -= 1
+        if self.timer <= 0:
+            self.alive = False
+        if random.random() < 0.4:
+            angle = random.uniform(0, math.pi*2)
+            r = random.uniform(0, self.radius*0.7)
+            self.particles.append({
+                "x": self.x + math.cos(angle)*r,
+                "y": self.y + math.sin(angle)*r,
+                "vx": random.uniform(-0.8, 0.8),
+                "vy": random.uniform(-2, -0.5),
+                "life": random.randint(15, 35),
+                "max_life": 35
+            })
+        for p in self.particles[:]:
+            p["x"] += p["vx"]
+            p["y"] += p["vy"]
+            p["life"] -= 1
+            if p["life"] <= 0:
+                self.particles.remove(p)
+
+    def draw(self):
+        for p in self.particles:
+            t = p["life"] / p["max_life"]
+            color = (int(255*t), int(100*t*t), 0)
+            r = max(1, int(S(5)*t))
+            pygame.draw.circle(screen, color, (int(p["x"]), int(p["y"])), r)
+
+    def damages_enemy(self, enemy):
+        return (self.alive and enemy.alive and
+                math.hypot(enemy.x - self.x, enemy.y - self.y) < self.radius + enemy.radius)
+
+
+# -------------------
+# ENEMY
+# -------------------
+class Enemy:
+    _id_counter = 0
+
+    def __init__(self, level):
+        Enemy._id_counter += 1
+        self.eid = Enemy._id_counter
+        for _ in range(50):
+            self.x = random.randint(S(60), WIDTH-S(60))
+            self.y = random.randint(S(60), HEIGHT-S(60))
+            if math.hypot(self.x - WIDTH//2, self.y - HEIGHT//2) > S(180):
+                break
+        self.radius = S(18)
+        self.max_health = 40 + level * 12
+        self.health = float(self.max_health)
+        self.speed = (1.4 + level * 0.18) * SCALE
+        self.alive = True
+        self.on_fire = False
+        self.fire_timer = 0
+
+    def update(self, player):
+        if not self.alive:
+            return
+        dx = player.x - self.x
+        dy = player.y - self.y
+        dist = math.hypot(dx, dy)
+        if dist > 0:
+            self.x += dx/dist * self.speed
+            self.y += dy/dist * self.speed
+
+        if dist < self.radius + player.radius and not player.invincible:
+            player.health -= 0.5
+
+        if self.on_fire:
+            self.fire_timer -= 1
+            self.health -= 0.25
+            if self.fire_timer <= 0:
+                self.on_fire = False
+
+        if self.health <= 0:
+            self.alive = False
+
+    def draw(self):
+        if not self.alive:
+            return
+        s = self.radius
+        cx, cy = int(self.x), int(self.y)
+        base_col = ORANGE if self.on_fire else RED
+        inner_col = (80, 10, 10) if not self.on_fire else (160, 60, 0)
+
+        pygame.draw.rect(screen, base_col, (cx - s, cy - s, s*2, s*2))
+        inner_pad = max(2, S(5))
+        pygame.draw.rect(screen, inner_col, (cx - s + inner_pad, cy - s + inner_pad,
+                                              s*2 - inner_pad*2, s*2 - inner_pad*2))
+
+        bw = s * 2
+        ratio = max(0, self.health / self.max_health)
+        bar_off = max(4, S(9))
+        bar_h   = max(2, S(5))
+        pygame.draw.rect(screen, DARK_RED,  (cx - s, cy - s - bar_off, bw, bar_h))
+        pygame.draw.rect(screen, GREEN,     (cx - s, cy - s - bar_off, int(bw * ratio), bar_h))
+
+
+# -------------------
+# BOSS
+# -------------------
+class Boss(Enemy):
+    def __init__(self, level):
+        super().__init__(level)
+        self.radius     = S(38)
+        self.max_health = 400 + level * 300
+        self.health     = float(self.max_health)
+        self.speed      = (0.9 + level * 0.08) * SCALE
+        self.damage_per_tick = 1.2
+        palette_idx = (level // 5 - 1) % len(BOSS_PALETTES)
+        self.palette = BOSS_PALETTES[palette_idx]
+        self.x = WIDTH // 2 + random.randint(S(-80), S(80))
+        self.y = HEIGHT // 2 + random.randint(S(-80), S(80))
+
+    def update(self, player):
+        if not self.alive:
+            return
+        dx = player.x - self.x
+        dy = player.y - self.y
+        dist = math.hypot(dx, dy)
+        if dist > 0:
+            self.x += dx / dist * self.speed
+            self.y += dy / dist * self.speed
+
+        if dist < self.radius + player.radius and not player.invincible:
+            player.health -= self.damage_per_tick
+
+        if self.on_fire:
+            self.fire_timer -= 1
+            self.health -= 0.25
+            if self.fire_timer <= 0:
+                self.on_fire = False
+
+        if self.health <= 0:
+            self.alive = False
+
+    def draw(self):
+        if not self.alive:
+            return
+        cx, cy = int(self.x), int(self.y)
+        r = self.radius
+        p = self.palette
+
+        pulse = int(S(18) + S(8) * math.sin(pygame.time.get_ticks() * 0.006))
+        glow_surf = pygame.Surface((pulse * 4, pulse * 4), pygame.SRCALPHA)
+        pygame.draw.circle(glow_surf, (*p["glow"], 65), (pulse * 2, pulse * 2), pulse * 2)
+        screen.blit(glow_surf, (cx - pulse * 2, cy - pulse * 2))
+
+        tip_x, tip_y = cx,     cy - r
+        bl_x,  bl_y  = cx - r, cy + r
+        br_x,  br_y  = cx + r, cy + r
+        pts = [(tip_x, tip_y), (bl_x, bl_y), (br_x, br_y)]
+
+        body_col = DARK_GREEN if self.on_fire else p["body"]
+        pygame.draw.polygon(screen, body_col, pts)
+
+        pad = max(4, S(10))
+        inner_pts = [
+            (cx,          cy - r + pad),
+            (cx - r + pad, cy + r - pad),
+            (cx + r - pad, cy + r - pad),
+        ]
+        pygame.draw.polygon(screen, p["inner"], inner_pts)
+        pygame.draw.polygon(screen, p["outline"], pts, max(1, S(3)))
+
+        lbl = font_small.render(p["label"], True, YELLOW)
+        screen.blit(lbl, (cx - lbl.get_width() // 2, tip_y - S(18)))
+
+        bw = r * 2 + S(20)
+        ratio = max(0, self.health / self.max_health)
+        pygame.draw.rect(screen, DARK_RED, (cx - bw//2, tip_y - S(12), bw, S(7)))
+        pygame.draw.rect(screen, p["bar"], (cx - bw//2, tip_y - S(12), int(bw * ratio), S(7)))
+
+
+# -------------------
+# PLAYER
+# -------------------
+class Player:
+    def __init__(self, player_class):
+        self.x = WIDTH // 2
+        self.y = HEIGHT // 2
+        self.radius = S(20)
+        self.speed = S(4)
+        self.player_class = player_class
+
+        self.health = 100
+        self.max_health = 100
+        self.stamina = 100.0
+        self.max_stamina = 100
+        self.mana = 100.0
+        self.max_mana = 100
+
+        self.rolling = False
+        self.roll_timer = 0
+        self.invincible = False
+        self.roll_dx = 0
+        self.roll_dy = 0
+
+        self.attacking = False
+        self.attack_timer = 0
+        self.attack_cooldown = 0
+        self.attack_angle = 0
+
+        self.upgrade_tier = 0
+
+        if player_class == CLASS_MELEE:
+            self.weapon = WEAPON_SWORD
+        elif player_class == CLASS_MAGIC:
+            self.weapon = WEAPON_WAND
+        else:
+            self.weapon = WEAPON_BOW
+
+        self.projectiles = []
+        self.explosions  = []
+        self.fire_areas  = []
+        self.laser_beams = []
+
+        self._atk_range  = S(65)
+        self._atk_radius = S(15)
+        self._atk_damage = 25
+
+    def melee_stats(self):
+        t = self.upgrade_tier
+        if self.weapon == WEAPON_SWORD:
+            return dict(duration=10, cooldown=20, range=S(38),  radius=S(15), stamina=20, damage=25)
+        elif self.weapon == WEAPON_BIG_SWORD:
+            return dict(duration=5, cooldown=45+t*6, range=S(38),
+                        radius=S(28+t*9), stamina=42+t*6, damage=30+t*18)
+        elif self.weapon == WEAPON_FAST_SWORD:
+            return dict(duration=5, cooldown=max(4, 11-t*2), range=S(58),
+                        radius=S(11), stamina=max(4, 9-t), damage=14+t*4)
+
+    def magic_stats(self):
+        t = self.upgrade_tier
+        if self.weapon == WEAPON_WAND:
+            return dict(mana_cost=20, orb_radius=S(40), orb_damage=30)
+        elif self.weapon == WEAPON_EXPLOSION_WAND:
+            return dict(mana_cost=22+t*3, orb_radius=S(70+t*28), orb_damage=40+t*12)
+        elif self.weapon == WEAPON_LASER_WAND:
+            return dict(mana_drain=0.55+t*0.25, laser_width=S(8+t*5), laser_damage=1.8)
+
+    def ranger_stats(self):
+        t = self.upgrade_tier
+        if self.weapon == WEAPON_BOW:
+            return dict(arrows=1, stamina=20, cooldown=28, spread=0.0)
+        elif self.weapon == WEAPON_POWER_BOW:
+            return dict(arrows=1, stamina=30, cooldown=38,
+                        fire_radius=S(90+t*35), spread=0.0)
+        elif self.weapon == WEAPON_MULTI_BOW:
+            arrows = 1 + t*2
+            return dict(arrows=arrows, stamina=12+arrows*4, cooldown=22, spread=0.18)
+
+    def roll(self, keys):
+        if self.stamina >= 30 and not self.rolling:
+            dx, dy = 0, 0
+            if keys[pygame.K_w]: dy -= 1
+            if keys[pygame.K_s]: dy += 1
+            if keys[pygame.K_a]: dx -= 1
+            if keys[pygame.K_d]: dx += 1
+            mag = math.hypot(dx, dy)
+            if mag == 0:
+                dx, dy = 0, -1
+            else:
+                dx, dy = dx/mag, dy/mag
+            self.roll_dx = dx
+            self.roll_dy = dy
+            self.rolling = True
+            self.roll_timer = 16
+            self.invincible = True
+            self.stamina -= 30
+
+    def do_attack(self, mx, my):
+        self.attack_angle = math.atan2(my - self.y, mx - self.x)
+        if self.player_class == CLASS_MELEE:
+            s = self.melee_stats()
+            if self.stamina >= s["stamina"] and not self.attacking and self.attack_cooldown <= 0:
+                self.attacking = True
+                self.attack_timer = s["duration"]
+                self.attack_cooldown = s["cooldown"]
+                self.stamina -= s["stamina"]
+                self._atk_range  = s["range"]
+                self._atk_radius = s["radius"]
+                self._atk_damage = s["damage"]
+
+        elif self.player_class == CLASS_MAGIC:
+            if self.weapon == WEAPON_LASER_WAND:
+                return
+            s = self.magic_stats()
+            if self.mana >= s["mana_cost"] and self.attack_cooldown <= 0:
+                self.mana -= s["mana_cost"]
+                self.attack_cooldown = 26
+                orb = Projectile(self.x, self.y, self.attack_angle, "magic_orb")
+                orb._orb_radius = s["orb_radius"]
+                orb._orb_damage = s["orb_damage"]
+                self.projectiles.append(orb)
+
+        elif self.player_class == CLASS_RANGER:
+            s = self.ranger_stats()
+            if self.stamina >= s["stamina"] and self.attack_cooldown <= 0:
+                self.stamina -= s["stamina"]
+                self.attack_cooldown = s["cooldown"]
+                arrows = s["arrows"]
+                spread = s.get("spread", 0.0)
+                for i in range(arrows):
+                    if arrows == 1:
+                        a = self.attack_angle
+                    else:
+                        a = self.attack_angle + (i - (arrows-1)/2) * spread
+                    ptype = "power_arrow" if self.weapon == WEAPON_POWER_BOW else "arrow"
+                    p = Projectile(self.x, self.y, a, ptype)
+                    if ptype == "power_arrow":
+                        p.fire_radius = s.get("fire_radius", S(90))
+                    self.projectiles.append(p)
+
+    def move(self, keys):
+        if self.rolling:
+            self.x += self.roll_dx * self.speed * 2.2
+            self.y += self.roll_dy * self.speed * 2.2
+        else:
+            dx, dy = 0, 0
+            if keys[pygame.K_w]: dy -= self.speed
+            if keys[pygame.K_s]: dy += self.speed
+            if keys[pygame.K_a]: dx -= self.speed
+            if keys[pygame.K_d]: dx += self.speed
+            self.x += dx
+            self.y += dy
+        self.x = max(self.radius, min(WIDTH  - self.radius, self.x))
+        self.y = max(self.radius, min(HEIGHT - self.radius, self.y))
+
+    def update(self, mx, my):
+        if self.rolling:
+            self.roll_timer -= 1
+            if self.roll_timer <= 0:
+                self.rolling = False
+                self.invincible = False
+        if self.attacking:
+            self.attack_timer -= 1
+            if self.attack_timer <= 0:
+                self.attacking = False
+        if self.attack_cooldown > 0:
+            self.attack_cooldown -= 1
+        if self.stamina < self.max_stamina:
+            self.stamina = min(self.max_stamina, self.stamina + 0.28)
+        if self.mana < self.max_mana:
+            self.mana = min(self.max_mana, self.mana + 0.18)
+
+        if self.weapon == WEAPON_LASER_WAND:
+            mb = pygame.mouse.get_pressed()
+            s = self.magic_stats()
+            if mb[0] and self.mana >= s["mana_drain"]:
+                self.mana = max(0, self.mana - s["mana_drain"])
+                ang = math.atan2(my - self.y, mx - self.x)
+                self.laser_beams.append(LaserBeam(self.x, self.y, ang, s["laser_width"]))
+                self._laser_damage = s["laser_damage"]
+            for lb in self.laser_beams[:]:
+                lb.update()
+                if not lb.alive:
+                    self.laser_beams.remove(lb)
+
+        for p in self.projectiles[:]:
+            p.update()
+            if not p.alive:
+                self.projectiles.remove(p)
+        for e in self.explosions[:]:
+            e.update()
+            if not e.alive:
+                self.explosions.remove(e)
+        for f in self.fire_areas[:]:
+            f.update()
+            if not f.alive:
+                self.fire_areas.remove(f)
+
+    def draw(self):
+        pygame.draw.circle(screen, (0,0,0), (int(self.x)+S(3), int(self.y)+S(4)), self.radius)
+        if self.player_class == CLASS_MELEE:
+            body_col = YELLOW if self.invincible else BLUE
+        elif self.player_class == CLASS_MAGIC:
+            body_col = YELLOW if self.invincible else PURPLE
+        else:
+            body_col = YELLOW if self.invincible else GREEN
+        pygame.draw.circle(screen, body_col, (int(self.x), int(self.y)), self.radius)
+        pygame.draw.circle(screen, WHITE, (int(self.x), int(self.y)), self.radius, max(1, S(2)))
+
+        if self.attacking and self.player_class == CLASS_MELEE:
+            ax = self.x + math.cos(self.attack_angle) * self._atk_range
+            ay = self.y + math.sin(self.attack_angle) * self._atk_range
+            if self.weapon == WEAPON_BIG_SWORD:
+                arc_col = ORANGE
+            elif self.weapon == WEAPON_FAST_SWORD:
+                arc_col = CYAN
+            else:
+                arc_col = WHITE
+            pygame.draw.line(screen, arc_col, (int(self.x), int(self.y)), (int(ax), int(ay)), max(1,S(3)))
+            pygame.draw.circle(screen, arc_col, (int(ax), int(ay)), self._atk_radius)
+
+        for p in self.projectiles:
+            p.draw()
+        for e in self.explosions:
+            e.draw()
+        for f in self.fire_areas:
+            f.draw()
+        for lb in self.laser_beams:
+            lb.draw()
+
+
+# -------------------
+# BONFIRE
+# -------------------
+class Bonfire:
+    def __init__(self):
+        self.x = WIDTH - S(100)
+        self.y = S(100)
+        self.radius = S(25)
+        self.anim = 0
+
+    def update(self):
+        self.anim += 0.1
+
+    def draw(self):
+        pygame.draw.circle(screen, (80, 50, 10), (self.x, self.y), self.radius)
+        for i in range(6):
+            angle = self.anim + i * math.pi/3
+            fx = self.x + math.cos(angle) * S(8)
+            fy = self.y + math.sin(angle) * S(8) - S(4)
+            size = int(S(6) + S(3) * math.sin(self.anim*2 + i))
+            pygame.draw.circle(screen, ORANGE, (int(fx), int(fy)), size)
+        pygame.draw.circle(screen, YELLOW, (self.x, self.y-S(3)), S(8))
+        lbl = font_small.render("[E] Rest", True, LIGHT_GRAY)
+        screen.blit(lbl, (self.x - lbl.get_width()//2, self.y + self.radius + S(4)))
+
+    def try_rest(self, player):
+        if math.hypot(player.x - self.x, player.y - self.y) < self.radius + player.radius:
+            player.health  = player.max_health
+            player.stamina = player.max_stamina
+            player.mana    = player.max_mana
+            return True
+        return False
+
+
+# -------------------
+# UPGRADE DATA
+# -------------------
+def get_upgrade_options(player, level):
+    tier = player.upgrade_tier + 1
+
+    if player.player_class == CLASS_MELEE:
+        if player.weapon == WEAPON_SWORD:
+            return [
+                {"weapon": WEAPON_BIG_SWORD,
+                 "name": "Great Sword",
+                 "icon_color": ORANGE,
+                 "lines": ["Slow, devastating blows",
+                           "Large hit radius",
+                           "High stamina cost",
+                           "Grows LARGER each upgrade"]},
+                {"weapon": WEAPON_FAST_SWORD,
+                 "name": "Swift Blade",
+                 "icon_color": CYAN,
+                 "lines": ["Lightning-fast attacks",
+                           "Low stamina cost",
+                           "Rapid combos",
+                           "Grows FASTER each upgrade"]},
+            ]
+        elif player.weapon == WEAPON_BIG_SWORD:
+            return [{"weapon": WEAPON_BIG_SWORD,
+                     "name": f"Great Sword +{tier}",
+                     "icon_color": ORANGE,
+                     "lines": [f"Hit radius  → {28+tier*9}",
+                                f"Damage      → {65+tier*18}",
+                                f"Cooldown    → {45+tier*6} frames",
+                                "Even mightier!"]},]
+        elif player.weapon == WEAPON_FAST_SWORD:
+            return [{"weapon": WEAPON_FAST_SWORD,
+                     "name": f"Swift Blade +{tier}",
+                     "icon_color": CYAN,
+                     "lines": [f"Cooldown    → {max(4,11-tier*2)} frames",
+                                f"Damage      → {14+tier*4}",
+                                f"Stamina     → {max(4,9-tier)}",
+                                "Even faster!"]},]
+
+    elif player.player_class == CLASS_MAGIC:
+        if player.weapon == WEAPON_WAND:
+            return [
+                {"weapon": WEAPON_EXPLOSION_WAND,
+                 "name": "Explosion Wand",
+                 "icon_color": ORANGE,
+                 "lines": ["Fires explosive orbs",
+                           "Orbs detonate on impact",
+                           "Blast grows each upgrade",
+                           "Area-of-effect damage"]},
+                {"weapon": WEAPON_LASER_WAND,
+                 "name": "Laser Wand",
+                 "icon_color": CYAN,
+                 "lines": ["Hold LMB for laser",
+                           "Drains mana while active",
+                           "Beam gets WIDER each upgrade",
+                           "Continuous damage"]},
+            ]
+        elif player.weapon == WEAPON_EXPLOSION_WAND:
+            return [{"weapon": WEAPON_EXPLOSION_WAND,
+                     "name": f"Explosion Wand +{tier}",
+                     "icon_color": ORANGE,
+                     "lines": [f"Blast radius → {50+tier*18}",
+                                f"Damage       → {40+tier*12}",
+                                "Bigger boom!",
+                                "Watch the carnage!"]},]
+        elif player.weapon == WEAPON_LASER_WAND:
+            return [{"weapon": WEAPON_LASER_WAND,
+                     "name": f"Laser Wand +{tier}",
+                     "icon_color": CYAN,
+                     "lines": [f"Beam width   → {8+tier*5}",
+                                f"Mana drain   → {0.55+tier*0.25:.2f}/tick",
+                                "Wider beam!",
+                                "Melt everything!"]},]
+
+    elif player.player_class == CLASS_RANGER:
+        if player.weapon == WEAPON_BOW:
+            return [
+                {"weapon": WEAPON_POWER_BOW,
+                 "name": "Inferno Bow",
+                 "icon_color": ORANGE,
+                 "lines": ["INSTAKILLS on direct hit",
+                           "Lights nearby foes on fire",
+                           "Fire range grows each upgrade",
+                           "Deadly precision"]},
+                {"weapon": WEAPON_MULTI_BOW,
+                 "name": "Volley Bow",
+                 "icon_color": YELLOW,
+                 "lines": ["Fires multiple arrows",
+                           "+2 arrows per upgrade",
+                           "Starts with 1 arrow",
+                           "Blanket the field"]},
+            ]
+        elif player.weapon == WEAPON_POWER_BOW:
+            return [{"weapon": WEAPON_POWER_BOW,
+                     "name": f"Inferno Bow +{tier}",
+                     "icon_color": ORANGE,
+                     "lines": [f"Fire radius  → {90+tier*35}",
+                                "Longer lasting flames",
+                                "Everything burns!",
+                                "Pure devastation"]},]
+        elif player.weapon == WEAPON_MULTI_BOW:
+            arrows = 1 + tier*2
+            return [{"weapon": WEAPON_MULTI_BOW,
+                     "name": f"Volley Bow +{tier}",
+                     "icon_color": YELLOW,
+                     "lines": [f"Arrows/shot  → {arrows}",
+                                "Wider spread",
+                                "Arrow storm!",
+                                "No escape!"]},]
+    return []
+
+
+# -------------------
+# DRAW CLASS SELECT
+# -------------------
+def draw_class_select(hover_mx, hover_my):
+    screen.fill(BLACK)
+    grid = S(40)
+    for gx in range(0, WIDTH, grid):
+        pygame.draw.line(screen, (25,25,40), (gx,0), (gx,HEIGHT))
+    for gy in range(0, HEIGHT, grid):
+        pygame.draw.line(screen, (25,25,40), (0,gy), (WIDTH,gy))
+
+    title = font_large.render("MINI  SOULS", True, YELLOW)
+    screen.blit(title, (WIDTH//2 - title.get_width()//2, S(30)))
+    sub = font_med.render("Choose Your Class", True, LIGHT_GRAY)
+    screen.blit(sub, (WIDTH//2 - sub.get_width()//2, S(90)))
+
+    classes = [
+        {"cls": CLASS_MELEE,  "name": "Melee",  "color": BLUE,
+         "lines": ["Sword-wielding warrior",
+                   "Stamina-powered attacks",
+                   "Roll to dodge damage",
+                   "Path: Big Sword / Fast Sword"]},
+        {"cls": CLASS_MAGIC,  "name": "Magic",  "color": PURPLE,
+         "lines": ["Arcane spell caster",
+                   "Mana-powered attacks",
+                   "Long-range projectiles",
+                   "Path: Explosion / Laser Wand"]},
+        {"cls": CLASS_RANGER, "name": "Ranger", "color": GREEN,
+         "lines": ["Skilled archer",
+                   "Stamina-powered shots",
+                   "Fires from a distance",
+                   "Path: Inferno / Volley Bow"]},
+    ]
+
+    boxes = []
+    bw, bh = S(260), S(290)
+    total_w = len(classes)*bw + (len(classes)-1)*S(20)
+    sx = WIDTH//2 - total_w//2
+    for i, c in enumerate(classes):
+        bx = sx + i*(bw+S(20))
+        by = HEIGHT//2 - bh//2 + S(20)
+        hovered = bx <= hover_mx <= bx+bw and by <= hover_my <= by+bh
+        bg = (30+(20 if hovered else 0), 30, 50+(20 if hovered else 0))
+        pygame.draw.rect(screen, bg, (bx, by, bw, bh), border_radius=S(12))
+        border = YELLOW if hovered else c["color"]
+        pygame.draw.rect(screen, border, (bx, by, bw, bh), max(1,S(3)), border_radius=S(12))
+
+        pygame.draw.circle(screen, c["color"], (bx+bw//2, by+S(45)), S(26))
+        pygame.draw.circle(screen, WHITE, (bx+bw//2, by+S(45)), S(26), max(1,S(2)))
+
+        nm = font_med.render(c["name"], True, c["color"])
+        screen.blit(nm, (bx+bw//2 - nm.get_width()//2, by+S(80)))
+
+        for j, ln in enumerate(c["lines"]):
+            ls = font_small.render(ln, True, WHITE if j else LIGHT_GRAY)
+            screen.blit(ls, (bx+S(14), by+S(115)+j*S(28)))
+
+        if hovered:
+            sel = font_small.render("▶  Click to Select  ◀", True, YELLOW)
+            screen.blit(sel, (bx+bw//2 - sel.get_width()//2, by+bh-S(28)))
+
+        boxes.append((bx, by, bw, bh, c["cls"]))
+
+    hint = font_small.render("WASD: Move   SPACE: Roll   LMB: Attack   E: Rest at Bonfire   ESC: Quit", True, GRAY)
+    screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT-S(28)))
+    return boxes
+
+
+# -------------------
+# DRAW UPGRADE SCREEN
+# -------------------
+def draw_upgrade_screen(options, hover_mx, hover_my):
+    screen.fill((10,8,20))
+    grid = S(40)
+    for gx in range(0, WIDTH, grid):
+        pygame.draw.line(screen, (20,18,35), (gx,0), (gx,HEIGHT))
+    for gy in range(0, HEIGHT, grid):
+        pygame.draw.line(screen, (20,18,35), (0,gy), (WIDTH,gy))
+
+    title = font_large.render("LEVEL UP!", True, YELLOW)
+    screen.blit(title, (WIDTH//2-title.get_width()//2, S(28)))
+    sub = font_med.render("Choose an Upgrade", True, LIGHT_GRAY)
+    screen.blit(sub, (WIDTH//2-sub.get_width()//2, S(85)))
+
+    bw, bh = S(260), S(290)
+    total_w = len(options)*bw + (len(options)-1)*S(30)
+    sx = WIDTH//2 - total_w//2
+    boxes = []
+    for i, opt in enumerate(options):
+        bx = sx + i*(bw+S(30))
+        by = HEIGHT//2 - bh//2 + S(20)
+        hovered = bx <= hover_mx <= bx+bw and by <= hover_my <= by+bh
+        bg = (30+(25 if hovered else 0), 28+(15 if hovered else 0), 55+(25 if hovered else 0))
+        pygame.draw.rect(screen, bg, (bx, by, bw, bh), border_radius=S(12))
+        border = YELLOW if hovered else opt["icon_color"]
+        pygame.draw.rect(screen, border, (bx, by, bw, bh), max(1,S(3)), border_radius=S(12))
+
+        pygame.draw.circle(screen, opt["icon_color"], (bx+bw//2, by+S(42)), S(22))
+        pygame.draw.circle(screen, WHITE, (bx+bw//2, by+S(42)), S(22), max(1,S(2)))
+
+        nm = font_med.render(opt["name"], True, opt["icon_color"])
+        screen.blit(nm, (bx+bw//2-nm.get_width()//2, by+S(76)))
+
+        for j, ln in enumerate(opt["lines"]):
+            ls = font_small.render(ln, True, LIGHT_GRAY)
+            screen.blit(ls, (bx+S(16), by+S(116)+j*S(30)))
+
+        if hovered:
+            sel = font_small.render("▶  Select  ◀", True, YELLOW)
+            screen.blit(sel, (bx+bw//2-sel.get_width()//2, by+bh-S(28)))
+
+        boxes.append((bx, by, bw, bh, opt))
+    return boxes
+
+
+# -------------------
+# BOSS HEALTH BAR
+# -------------------
+def draw_boss_health_bar(boss):
+    bar_w = WIDTH - S(560)
+    bar_h = S(28)
+    bx = WIDTH // 2 - bar_w // 2
+    by = S(12)
+    ratio = max(0, boss.health / boss.max_health)
+    p = boss.palette
+
+    panel_pad = S(10)
+    pygame.draw.rect(screen, (8, 5, 5),
+                     (bx - panel_pad, by - panel_pad,
+                      bar_w + panel_pad*2, bar_h + panel_pad*2 + S(20)),
+                     border_radius=S(8))
+    pygame.draw.rect(screen, p["bar"],
+                     (bx - panel_pad, by - panel_pad,
+                      bar_w + panel_pad*2, bar_h + panel_pad*2 + S(20)),
+                     max(1,S(2)), border_radius=S(8))
+
+    pygame.draw.rect(screen, (50, 15, 15), (bx, by, bar_w, bar_h), border_radius=S(5))
+
+    if ratio > 0:
+        if ratio > 0.6:
+            fill_col = p["bar"]
+        elif ratio > 0.3:
+            fill_col = ORANGE
+        else:
+            fill_col = RED if (pygame.time.get_ticks() // 200) % 2 == 0 else ORANGE
+        pygame.draw.rect(screen, fill_col, (bx, by, int(bar_w * ratio), bar_h), border_radius=S(5))
+
+    for seg in range(1, 4):
+        tx = bx + int(bar_w * seg / 4)
+        pygame.draw.line(screen, (8, 5, 5), (tx, by), (tx, by + bar_h), max(1,S(2)))
+
+    pygame.draw.rect(screen, LIGHT_GRAY, (bx, by, bar_w, bar_h), max(1,S(2)), border_radius=S(5))
+
+    name_lbl = font_med.render(p["label"], True, YELLOW)
+    hp_lbl   = font_small.render(f"{int(boss.health):,}  /  {int(boss.max_health):,}", True, WHITE)
+    screen.blit(name_lbl, (bx + S(6),  by + bar_h + S(4)))
+    screen.blit(hp_lbl,   (bx + bar_w - hp_lbl.get_width() - S(6), by + bar_h + S(6)))
+
+
+# -------------------
+# HUD
+# -------------------
+def draw_hud(player, level):
+    bar_w = S(200)
+    px, py = S(18), S(18)
+
+    pygame.draw.rect(screen, DARK_RED, (px-S(2), py-S(2), bar_w+S(4), S(20)), border_radius=S(4))
+    hp_w = int(bar_w * max(0, player.health / player.max_health))
+    pygame.draw.rect(screen, RED, (px, py, hp_w, S(16)), border_radius=S(3))
+    ht = font_small.render(f"HP {int(player.health)}/{player.max_health}", True, WHITE)
+    screen.blit(ht, (px+S(4), py+S(2)))
+
+    sy = py + S(24)
+    pygame.draw.rect(screen, DARK_GREEN, (px-S(2), sy-S(2), bar_w+S(4), S(16)), border_radius=S(4))
+    st_w = int(bar_w * max(0, player.stamina / player.max_stamina))
+    pygame.draw.rect(screen, GREEN, (px, sy, st_w, S(12)), border_radius=S(3))
+    st = font_small.render(f"ST {int(player.stamina)}", True, WHITE)
+    screen.blit(st, (px+S(4), sy))
+
+    if player.player_class == CLASS_MAGIC:
+        my2 = sy + S(20)
+        pygame.draw.rect(screen, (15,15,80), (px-S(2), my2-S(2), bar_w+S(4), S(16)), border_radius=S(4))
+        mp_w = int(bar_w * max(0, player.mana / player.max_mana))
+        pygame.draw.rect(screen, CYAN, (px, my2, mp_w, S(12)), border_radius=S(3))
+        mt = font_small.render(f"MP {int(player.mana)}", True, WHITE)
+        screen.blit(mt, (px+S(4), my2))
+
+    y0 = S(90) if player.player_class == CLASS_MAGIC else S(70)
+    lt = font.render(f"Level: {level}", True, WHITE)
+    screen.blit(lt, (S(20), y0))
+    wt = font_small.render(f"Weapon: {player.weapon.replace('_',' ').title()}", True, CYAN)
+    screen.blit(wt, (S(20), y0+S(26)))
+    next_up = 5 - (level % 5) if level % 5 != 0 else 5
+    ut = font_small.render(f"Next upgrade in {next_up} level(s)", True, YELLOW)
+    screen.blit(ut, (S(20), y0+S(46)))
+
+    ctrl = font_small.render("WASD:Move  SPACE:Roll  LMB:Attack  E:Bonfire  ESC:Quit", True, GRAY)
+    screen.blit(ctrl, (WIDTH//2 - ctrl.get_width()//2, HEIGHT-S(22)))
+
+
+
+
+def draw_dev_menu(hover_mx, hover_my):
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((0, 0, 0, 180))
+    screen.blit(overlay, (0, 0))
+
+    title = font_large.render("DEV MENU", True, YELLOW)
+    screen.blit(title, (WIDTH//2 - title.get_width()//2, 20))
+    sub = font_small.render("Click a level to jump to it", True, GRAY)
+    screen.blit(sub, (WIDTH//2 - sub.get_width()//2, 72))
+
+    boxes = []
+    cols, rows = 10, 5
+    bw, bh = 70, 50
+    pad = 10
+    total_w = cols * bw + (cols-1) * pad
+    sx = WIDTH//2 - total_w//2
+    sy = 110
+
+    for i in range(50):
+        col = i % cols
+        row = i // cols
+        bx = sx + col * (bw + pad)
+        by = sy + row * (bh + pad)
+        lvl = i + 1
+        hovered = bx <= hover_mx <= bx+bw and by <= hover_my <= by+bh
+        is_boss = lvl % 5 == 0
+        bg = (50, 20, 20) if is_boss else (20, 20, 50)
+        if hovered:
+            bg = (80, 50, 10)
+        pygame.draw.rect(screen, bg, (bx, by, bw, bh), border_radius=6)
+        border = RED if is_boss else CYAN
+        if hovered:
+            border = YELLOW
+        pygame.draw.rect(screen, border, (bx, by, bw, bh), 2, border_radius=6)
+        lbl = font_small.render(f"Lv {lvl}", True, YELLOW if is_boss else WHITE)
+        screen.blit(lbl, (bx + bw//2 - lbl.get_width()//2, by + bh//2 - lbl.get_height()//2))
+        boxes.append((bx, by, bw, bh, lvl))
+
+    hint = font_small.render("Press C+D again to close", True, GRAY)
+    screen.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 30))
+    return boxes
+
+
+dev_menu_open = False
+dev_boxes = []
+
+# -------------------
+# MAIN
+# -------------------
+game_state   = STATE_CLASS_SELECT
+player       = None
+level        = 1
+enemies      = []
+bonfire      = Bonfire()
+upgrade_opts = []
+class_boxes  = []
+upgrade_boxes= []
+
+running = True
+while running:
+    clock.tick(FPS)
+    mx, my = pygame.mouse.get_pos()
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            running = False
+
+        if game_state == STATE_CLASS_SELECT:
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for (bx,by,bw,bh,cls) in class_boxes:
+                    if bx <= mx <= bx+bw and by <= my <= by+bh:
+                        player = Player(cls)
+                        level  = 1
+                        enemies= [Enemy(level) for _ in range(3)]
+                        game_state = STATE_PLAYING
+
+        # Dev menu toggle
+        if event.type == pygame.KEYDOWN:
+            keys_now = pygame.key.get_pressed()
+            if event.key == pygame.K_d and keys_now[pygame.K_c]:
+                dev_menu_open = not dev_menu_open
+
+        if dev_menu_open and event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for (bx, by, bw, bh, lvl) in dev_boxes:
+                if bx <= mx <= bx+bw and by <= my <= by+bh:
+                    level = lvl
+                    if level % 5 == 0:
+                        enemies = [Boss(level)]
+                    else:
+                        enemies = [Enemy(level) for _ in range(3 + level)]
+                    player.health  = player.max_health
+                    player.stamina = player.max_stamina
+                    player.mana    = player.max_mana
+                    dev_menu_open = False
+                    game_state = STATE_PLAYING                
+
+        if game_state == STATE_PLAYING:
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_SPACE:
+                    keys_now = pygame.key.get_pressed()
+                    player.roll(keys_now)
+                if event.key == pygame.K_e:
+                    bonfire.try_rest(player)
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if player.weapon != WEAPON_LASER_WAND:
+                    player.do_attack(mx, my)
+            if dev_menu_open:
+                dev_boxes = draw_dev_menu(mx, my)
+
+        elif game_state == STATE_UPGRADE:
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for (bx,by,bw,bh,opt) in upgrade_boxes:
+                    if bx <= mx <= bx+bw and by <= my <= by+bh:
+                        player.weapon = opt["weapon"]
+                        player.upgrade_tier += 1
+                        game_state = STATE_PLAYING
+
+        elif game_state == STATE_DEAD:
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_r:
+                game_state = STATE_CLASS_SELECT
+                player = None
+                level  = 1
+                enemies= []
+
+    if game_state == STATE_CLASS_SELECT:
+        class_boxes = draw_class_select(mx, my)
+
+    elif game_state == STATE_PLAYING:
+        screen.fill(BLACK)
+        grid = S(60)
+        for gx in range(0, WIDTH, grid):
+            pygame.draw.line(screen, (22,22,30), (gx,0), (gx,HEIGHT))
+        for gy in range(0, HEIGHT, grid):
+            pygame.draw.line(screen, (22,22,30), (0,gy), (WIDTH,gy))
+
+        bonfire.update()
+        keys = pygame.key.get_pressed()
+        player.move(keys)
+        player.update(mx, my)
+
+        for enemy in enemies:
+            enemy.update(player)
+
+            if enemy.alive and player.attacking and player.player_class == CLASS_MELEE:
+                ax = player.x + math.cos(player.attack_angle) * player._atk_range
+                ay = player.y + math.sin(player.attack_angle) * player._atk_range
+                if math.hypot(enemy.x-ax, enemy.y-ay) < enemy.radius + player._atk_radius:
+                    enemy.health -= player._atk_damage
+                    enemy.health = max(0, enemy.health)
+
+            for proj in player.projectiles[:]:
+                if not proj.alive or not enemy.alive:
+                    continue
+                if math.hypot(enemy.x-proj.x, enemy.y-proj.y) < enemy.radius + proj.radius:
+                    if proj.ptype == "arrow":
+                        enemy.health -= proj.damage
+                        proj.alive = False
+                    elif proj.ptype == "power_arrow":
+                        fire_r = getattr(proj, "fire_radius", S(90))
+                        enemy.health = 0
+                        enemy.alive  = False
+                        proj.alive   = False
+                        player.fire_areas.append(FireArea(enemy.x, enemy.y, fire_r, 180))
+                        for other in enemies:
+                            if other.alive and other is not enemy:
+                                if math.hypot(other.x-enemy.x, other.y-enemy.y) < fire_r:
+                                    other.on_fire    = True
+                                    other.fire_timer = 200
+                    elif proj.ptype == "magic_orb":
+                        r = getattr(proj, "_orb_radius", S(40))
+                        d = getattr(proj, "_orb_damage", 30)
+                        player.explosions.append(Explosion(proj.x, proj.y, r, d))
+                        proj.alive = False
+
+            for exp in player.explosions:
+                if enemy.alive and enemy.eid not in exp.hit_ids:
+                    cr = exp.current_radius
+                    if math.hypot(enemy.x-exp.x, enemy.y-exp.y) < cr + enemy.radius:
+                        enemy.health -= exp.damage
+                        exp.hit_ids.add(enemy.eid)
+
+            for lb in player.laser_beams:
+                if enemy.alive and lb.hits_enemy(enemy):
+                    enemy.health -= getattr(player, "_laser_damage", 1.8)
+
+            for fa in player.fire_areas:
+                if fa.damages_enemy(enemy):
+                    enemy.health -= 0.18
+
+        if enemies and all(not e.alive for e in enemies):
+            level += 1
+            player.health  = player.max_health
+            player.stamina = player.max_stamina
+            player.mana    = player.max_mana
+
+            if level % 5 == 0:
+                enemies = [Boss(level)]
+                upgrade_opts = get_upgrade_options(player, level)
+                game_state = STATE_UPGRADE
+            else:
+                enemies = [Enemy(level) for _ in range(3 + level)]
+
+        bonfire.draw()
+        for e in enemies:
+            e.draw()
+        player.draw()
+        draw_hud(player, level)
+
+        for e in enemies:
+            if isinstance(e, Boss) and e.alive:
+                draw_boss_health_bar(e)
+                break
+
+        if player.health <= 0:
+            game_state = STATE_DEAD
+
+    elif game_state == STATE_UPGRADE:
+        upgrade_boxes = draw_upgrade_screen(upgrade_opts, mx, my)
+
+    elif game_state == STATE_DEAD:
+        screen.fill(BLACK)
+        grid = S(40)
+        for gx in range(0, WIDTH, grid):
+            pygame.draw.line(screen, (30,10,10), (gx,0), (gx,HEIGHT))
+        for gy in range(0, HEIGHT, grid):
+            pygame.draw.line(screen, (30,10,10), (0,gy), (WIDTH,gy))
+        dt = font_large.render("YOU  DIED", True, RED)
+        screen.blit(dt, (WIDTH//2-dt.get_width()//2, HEIGHT//2-S(50)))
+        rl = font_med.render("Press  R  to restart", True, LIGHT_GRAY)
+        screen.blit(rl, (WIDTH//2-rl.get_width()//2, HEIGHT//2+S(20)))
+
+    pygame.display.flip()
+
+pygame.quit()
+sys.exit()
+
